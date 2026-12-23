@@ -17,7 +17,7 @@ export const DEPLOYMENT_GUIDES: DeploymentGuide[] = [
   {
     id: 'colab',
     label: 'Google Colab (T4)',
-    subtitle: 'Immediate free cloud GPU testing with temporary public Gradio share link.',
+    subtitle: 'Immediate free cloud GPU testing with Streamlit exposed over Cloudflare Tunnel.',
     hardwareNote: 'Runtime -> Change runtime type -> T4 GPU (15.8 GB VRAM).',
     steps: [
       {
@@ -69,17 +69,24 @@ drive.mount("/content/drive")
       },
       {
         id: 'colab-6',
-        title: 'Launch Gradio web UI with public link',
-        description: 'Prints a temporary https://*.gradio.live URL you can open in your browser.',
-        command: '!python app.py',
+        title: 'Launch Streamlit web UI in background',
+        description: 'Starts the Streamlit server cleanly on port 8501 inside Colab.',
+        command: `import subprocess, time
+subprocess.Popen(
+    ["streamlit", "run", "app.py", "--server.address=0.0.0.0", "--server.port=8501", "--server.headless=true"],
+    stdout=open("/tmp/streamlit.log", "w"),
+    stderr=subprocess.STDOUT,
+)
+time.sleep(3)
+print("Streamlit listening on http://127.0.0.1:8501")`,
       },
       {
         id: 'colab-7',
-        title: 'Fallback: Cloudflare tunnel (if Gradio share is blocked)',
-        description: 'Run alongside python app.py to expose port 7860 cleanly over HTTPS.',
+        title: 'Expose public HTTPS URL via Cloudflare Tunnel',
+        description: 'Prints a public *.trycloudflare.com link pointing at Streamlit port 8501 (no account needed).',
         command: `!wget -q https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -O /usr/local/bin/cloudflared
 !chmod +x /usr/local/bin/cloudflared
-!cloudflared tunnel --url http://127.0.0.1:7860`,
+!cloudflared tunnel --url http://127.0.0.1:8501`,
       },
     ],
   },
@@ -124,9 +131,14 @@ subprocess.Popen(["ollama", "serve"], stdout=open("/tmp/ollama.log", "w"), stder
       },
       {
         id: 'kaggle-5',
-        title: 'Start Gradio with share=True',
-        description: 'Open the printed gradio.live URL to upload multiple PDFs simultaneously.',
-        command: '!python app.py',
+        title: 'Launch Streamlit & open public tunnel',
+        description: 'Run Streamlit on port 8501 and expose it via cloudflared (or localtunnel) to upload multiple PDFs.',
+        command: `import subprocess, time
+subprocess.Popen(["streamlit", "run", "app.py", "--server.address=0.0.0.0", "--server.port=8501", "--server.headless=true"])
+time.sleep(3)
+!wget -q https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -O /usr/local/bin/cloudflared
+!chmod +x /usr/local/bin/cloudflared
+!cloudflared tunnel --url http://127.0.0.1:8501`,
       },
     ],
   },
@@ -143,8 +155,8 @@ subprocess.Popen(["ollama", "serve"], stdout=open("/tmp/ollama.log", "w"), stder
         command: `python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env
-# Edit .env: set APP_ENV=local_server and GRADIO_SHARE=false
-python app.py`,
+# Edit .env: set APP_ENV=local_server and STREAMLIT_ENABLE_TUNNEL=false
+streamlit run app.py`,
       },
       {
         id: 'local-2',
@@ -196,12 +208,12 @@ docker exec -it hybrid-rag-ollama ollama pull nomic-embed-text`,
       {
         id: 'mig-4',
         title: 'Disable public tunneling & upgrade LLM tags',
-        description: 'Set APP_ENV=local_server, GRADIO_SHARE=false, and update VISION_MODEL, TABLE_MODEL, TEXT_MODEL, and ORCHESTRATOR_MODEL in .env.',
+        description: 'Set APP_ENV=local_server, STREAMLIT_ENABLE_TUNNEL=false, and update VISION_MODEL, TABLE_MODEL, TEXT_MODEL, and ORCHESTRATOR_MODEL in .env.',
       },
       {
         id: 'mig-5',
         title: 'Verify existing citations immediately',
-        description: 'Launch app.py (or docker compose up -d), open Ask Documents, and confirm previously indexed PDFs appear under Indexed Documents.',
+        description: 'Launch streamlit run app.py (or docker compose up -d), open Ask Documents, and confirm previously indexed PDFs appear in the sidebar.',
       },
     ],
   },

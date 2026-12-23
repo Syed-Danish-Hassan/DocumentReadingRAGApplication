@@ -38,8 +38,8 @@ export interface EnvConfig {
   contextWindow: number;
   visionMaxDim: number;
   enableContextualHeaders: boolean;
-  gradioShare: boolean;
-  gradioServerPort: number;
+  streamlitEnableTunnel: boolean;
+  streamlitServerPort: number;
 }
 
 export interface HardwarePreset {

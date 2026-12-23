@@ -39,8 +39,8 @@ export const DEFAULT_ENV_CONFIG: EnvConfig = {
   contextWindow: 8192,
   visionMaxDim: 1280,
   enableContextualHeaders: false,
-  gradioShare: true,
-  gradioServerPort: 7860,
+  streamlitEnableTunnel: true,
+  streamlitServerPort: 8501,
 };
 
 export const HARDWARE_PRESETS: HardwarePreset[] = [
@@ -66,7 +66,7 @@ export const HARDWARE_PRESETS: HardwarePreset[] = [
       contextWindow: 8192,
       visionMaxDim: 1280,
       enableContextualHeaders: false,
-      gradioShare: true,
+      streamlitEnableTunnel: true,
     },
   },
   {
@@ -91,7 +91,7 @@ export const HARDWARE_PRESETS: HardwarePreset[] = [
       contextWindow: 12288,
       visionMaxDim: 1408,
       enableContextualHeaders: true,
-      gradioShare: true,
+      streamlitEnableTunnel: true,
     },
   },
   {
@@ -116,7 +116,7 @@ export const HARDWARE_PRESETS: HardwarePreset[] = [
       contextWindow: 16384,
       visionMaxDim: 1600,
       enableContextualHeaders: true,
-      gradioShare: false,
+      streamlitEnableTunnel: false,
     },
   },
   {
@@ -141,7 +141,7 @@ export const HARDWARE_PRESETS: HardwarePreset[] = [
       contextWindow: 32768,
       visionMaxDim: 1920,
       enableContextualHeaders: true,
-      gradioShare: false,
+      streamlitEnableTunnel: false,
     },
   },
   {
@@ -166,7 +166,7 @@ export const HARDWARE_PRESETS: HardwarePreset[] = [
       contextWindow: 16384,
       visionMaxDim: 1536,
       enableContextualHeaders: true,
-      gradioShare: false,
+      streamlitEnableTunnel: false,
     },
   },
 ];
@@ -227,10 +227,10 @@ export function generateEnvFile(cfg: EnvConfig): string {
     'RENDER_VECTOR_CHART_PAGES=true',
     `ENABLE_CONTEXTUAL_HEADERS=${cfg.enableContextualHeaders ? 'true' : 'false'}`,
     '',
-    '# Gradio Web UI',
-    `GRADIO_SHARE=${cfg.gradioShare ? 'true' : 'false'}`,
-    'GRADIO_SERVER_NAME=0.0.0.0',
-    `GRADIO_SERVER_PORT=${cfg.gradioServerPort}`,
+    '# Streamlit Web UI',
+    `STREAMLIT_ENABLE_TUNNEL=${cfg.streamlitEnableTunnel ? 'true' : 'false'}`,
+    'STREAMLIT_SERVER_ADDRESS=0.0.0.0',
+    `STREAMLIT_SERVER_PORT=${cfg.streamlitServerPort}`,
   ];
   return lines.join('\n') + '\n';
 }

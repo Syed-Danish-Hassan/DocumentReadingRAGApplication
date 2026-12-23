@@ -87,13 +87,13 @@ RENDER_VECTOR_CHART_PAGES=true
 ENABLE_CONTEXTUAL_HEADERS=false
 
 # ------------------------------------------------------------------------------
-# Gradio Web Interface
-# Set GRADIO_SHARE=true on Colab/Kaggle to get a temporary public HTTPS URL.
-# Set GRADIO_SHARE=false on private local servers.
+# Streamlit Web Interface
+# On Colab/Kaggle, expose STREAMLIT_SERVER_PORT with cloudflared or localtunnel.
+# Set STREAMLIT_ENABLE_TUNNEL=false on private local servers.
 # ------------------------------------------------------------------------------
-GRADIO_SHARE=true
-GRADIO_SERVER_NAME=0.0.0.0
-GRADIO_SERVER_PORT=7860
+STREAMLIT_ENABLE_TUNNEL=true
+STREAMLIT_SERVER_ADDRESS=0.0.0.0
+STREAMLIT_SERVER_PORT=8501
 `,
   },
   {
@@ -101,7 +101,7 @@ GRADIO_SERVER_PORT=7860
     name: 'requirements.txt',
     category: 'root',
     language: 'text',
-    summary: 'Pinned minimum compatible Python dependencies for LangGraph, PDF parsers, vector stores, and Gradio.',
+    summary: 'Pinned minimum compatible Python dependencies for LangGraph, PDF parsers, vector stores, and Streamlit.',
     content: `# Orchestration & LLM Abstractions
 langgraph>=0.2.50
 langchain-core>=0.3.20
@@ -127,7 +127,7 @@ pydantic-settings>=2.6.0
 python-dotenv>=1.0.1
 httpx>=0.27.2
 tenacity>=9.0.0
-gradio>=5.6.0
+streamlit>=1.40.0
 `,
   },
   {
@@ -135,7 +135,7 @@ gradio>=5.6.0
     name: 'config.py',
     category: 'root',
     language: 'python',
-    summary: 'Typed Pydantic settings layer reading all model endpoints, storage paths, and runtime flags from .env.',
+    summary: 'Typed Pydantic settings layer reading all model endpoints, storage paths, and Streamlit runtime flags from .env.',
     content: `"""Environment-agnostic runtime configuration loaded from .env."""
 
 from __future__ import annotations
@@ -199,10 +199,10 @@ class Settings(BaseSettings):
     render_vector_chart_pages: bool = True
     enable_contextual_headers: bool = False
 
-    # Web UI
-    gradio_share: bool = True
-    gradio_server_name: str = "0.0.0.0"
-    gradio_server_port: int = Field(default=7860, ge=1024, le=65535)
+    # Streamlit Web UI
+    streamlit_enable_tunnel: bool = True
+    streamlit_server_address: str = "0.0.0.0"
+    streamlit_server_port: int = Field(default=8501, ge=1024, le=65535)
 
     def ensure_directories(self) -> None:
         """Create local storage directories lazily on startup."""
@@ -224,209 +224,217 @@ def get_settings() -> Settings:
     name: 'app.py',
     category: 'root',
     language: 'python',
-    summary: 'Gradio web application supporting multi-PDF ingestion, index stats, and grounded Q&A with exact citations.',
-    content: String.raw`"""Gradio Web Interface for Hybrid Cloud-to-Local Multi-Agent RAG."""
+    summary: 'Streamlit web application supporting multi-PDF upload, ingestion progress, index management, and grounded Q&A with exact citations.',
+    content: String.raw`"""Streamlit Web Interface for Hybrid Cloud-to-Local Multi-Agent RAG."""
 
 from __future__ import annotations
 
-import shutil
 from pathlib import Path
-from typing import List, Tuple
+from typing import List
 
-import gradio as gr
+import streamlit as st
 
 from agents.orchestrator import MultiAgentRAGOrchestrator
 from config import get_settings
 from llm.provider import check_backend_health
 
 
-settings = get_settings()
-orchestrator = MultiAgentRAGOrchestrator(settings)
+st.set_page_config(
+    page_title="Hybrid Cloud-to-Local Multi-Agent RAG",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
 
 
-def _format_stats_markdown() -> str:
-    stats = orchestrator.vectorstore.get_stats()
-    docs = stats.get("documents", [])
-    doc_lines = "\n".join(f"- **{name}**" for name in docs) if docs else "_No documents indexed yet._"
-    health = check_backend_health(settings)
-    return (
-        f"### Runtime Configuration\n"
-        f"- **Environment:** {settings.app_env}\n"
-        f"- **LLM Backend:** {settings.llm_backend} — {health}\n"
-        f"- **Vector Store:** {settings.vector_db_backend} ({stats['total_chunks']} chunks indexed)\n"
-        f"- **Embeddings:** {settings.embedding_backend} ({settings.embedding_model})\n"
-        f"- **Models:** Vision {settings.vision_model} · Table {settings.table_model} · "
-        f"Text {settings.text_model} · Orchestrator {settings.orchestrator_model}\n\n"
-        f"### Indexed Documents\n{doc_lines}"
-    )
+@st.cache_resource(show_spinner="Initializing multi-agent RAG pipeline...")
+def load_orchestrator() -> tuple[MultiAgentRAGOrchestrator, object]:
+    settings = get_settings()
+    return MultiAgentRAGOrchestrator(settings), settings
 
 
-def ingest_pdfs(
-    files: List[str] | None,
-    use_vision: bool,
-    use_tables: bool,
-    progress=gr.Progress(track_tqdm=False),
-) -> Tuple[str, str]:
-    """Copy uploaded PDFs into persistent upload_dir and run the LangGraph pipeline."""
-    if not files:
-        return "Please upload at least one PDF file.", _format_stats_markdown()
+orchestrator, settings = load_orchestrator()
 
+if "messages" not in st.session_state:
+    st.session_state.messages = []
+if "last_citations" not in st.session_state:
+    st.session_state.last_citations = []
+
+
+def _save_uploaded_pdfs(uploaded_files) -> List[Path]:
     saved_paths: List[Path] = []
-    for raw_path in files:
-        src = Path(raw_path)
-        if src.suffix.lower() != ".pdf":
+    for uploaded in uploaded_files:
+        if not uploaded.name.lower().endswith(".pdf"):
             continue
-        dest = settings.upload_dir / src.name
-        shutil.copy2(src, dest)
+        dest = settings.upload_dir / Path(uploaded.name).name
+        dest.write_bytes(uploaded.getvalue())
         saved_paths.append(dest)
-
-    if not saved_paths:
-        return "No valid PDF files were found in the upload selection.", _format_stats_markdown()
-
-    summary_lines: List[str] = []
-    total_files = len(saved_paths)
-    for idx, pdf_path in enumerate(saved_paths, start=1):
-        progress((idx - 1) / total_files, desc=f"Parsing {pdf_path.name}...")
-
-        def _on_page(page_num: int, total_pages: int, filename: str = pdf_path.name) -> None:
-            frac = ((idx - 1) + (page_num / max(total_pages, 1))) / total_files
-            progress(frac, desc=f"{filename}: page {page_num}/{total_pages}")
-
-        report = orchestrator.ingest_pdf(
-            pdf_path=pdf_path,
-            enable_vision=use_vision,
-            enable_tables=use_tables,
-            progress_callback=_on_page,
-        )
-        summary_lines.append(
-            f"- **{report['document']}**: {report['pages']} pages · "
-            f"{report['text_artifacts']} text sections · "
-            f"{report['table_artifacts']} tables · "
-            f"{report['vision_artifacts']} figures/charts · "
-            f"{report['chunks_indexed']} chunks indexed"
-        )
-
-    progress(1.0, desc="Complete")
-    return "### Ingestion Complete\n" + "\n".join(summary_lines), _format_stats_markdown()
+    return saved_paths
 
 
-def answer_question(
-    question: str,
-    modality_filter: str,
-    top_k: int,
-    history: List[dict],
-) -> Tuple[List[dict], str, str]:
-    """Run grounded retrieval + synthesis and append answer with inline citations."""
-    clean_q = (question or "").strip()
-    if not clean_q:
-        return history, "", "Enter a question about your uploaded documents."
+with st.sidebar:
+    st.header("Hybrid Multi-Agent RAG")
+    stats = orchestrator.vectorstore.get_stats()
+    health = check_backend_health(settings)
 
-    modality = None if modality_filter == "All Modalities" else modality_filter.lower()
-    result = orchestrator.ask(question=clean_q, top_k=int(top_k), modality_filter=modality)
-
-    updated = list(history or [])
-    updated.append({"role": "user", "content": clean_q})
-    updated.append({"role": "assistant", "content": result["answer"]})
-
-    citation_rows = []
-    for c in result["citations"]:
-        snippet = c["excerpt"].replace("\n", " ")[:220]
-        citation_rows.append(
-            f"**[{c['id']}] {c['source']} — p. {c['page']}** ({c['modality']}, score {c['score']:.3f})\n"
-            f"> {snippet}..."
-        )
-    citations_md = "\n\n".join(citation_rows) if citation_rows else "_No matching citations found._"
-    return updated, "", citations_md
-
-
-def clear_index() -> Tuple[str, str]:
-    orchestrator.vectorstore.reset()
-    return "Cleared all vectors from the local knowledge base.", _format_stats_markdown()
-
-
-def build_ui() -> gr.Blocks:
-    with gr.Blocks(title="Hybrid Cloud-to-Local Multi-Agent RAG", theme=gr.themes.Soft()) as demo:
-        gr.Markdown(
-            "# Hybrid Multi-Agent RAG\n"
-            "Upload large technical PDFs, parse text, tables, and charts with specialized open-source agents, "
-            "and query with exact document and page citations."
-        )
-
-        with gr.Tabs():
-            with gr.Tab("Ask Documents"):
-                with gr.Row():
-                    with gr.Column(scale=3):
-                        chatbot = gr.Chatbot(label="Grounded Q&A", type="messages", height=480)
-                        with gr.Row():
-                            question_box = gr.Textbox(
-                                placeholder="Ask a cross-document question referencing tables, diagrams, or body text...",
-                                show_label=False,
-                                scale=5,
-                            )
-                            ask_btn = gr.Button("Ask", variant="primary", scale=1)
-                        with gr.Row():
-                            modality_select = gr.Radio(
-                                choices=["All Modalities", "Text", "Table", "Vision"],
-                                value="All Modalities",
-                                label="Evidence Filter",
-                            )
-                            topk_slider = gr.Slider(
-                                minimum=3,
-                                maximum=20,
-                                value=settings.top_k_results,
-                                step=1,
-                                label="Retrieved Chunks (Top-K)",
-                            )
-                    with gr.Column(scale=2):
-                        gr.Markdown("### Source Citations")
-                        citations_panel = gr.Markdown("_Citations will appear here after asking a question._")
-
-                ask_btn.click(
-                    fn=answer_question,
-                    inputs=[question_box, modality_select, topk_slider, chatbot],
-                    outputs=[chatbot, question_box, citations_panel],
-                )
-                question_box.submit(
-                    fn=answer_question,
-                    inputs=[question_box, modality_select, topk_slider, chatbot],
-                    outputs=[chatbot, question_box, citations_panel],
-                )
-
-            with gr.Tab("Ingest PDFs"):
-                pdf_input = gr.File(
-                    label="Upload One or More PDF Files",
-                    file_count="multiple",
-                    file_types=[".pdf"],
-                )
-                with gr.Row():
-                    vision_toggle = gr.Checkbox(value=True, label="Enable Vision & Chart Agent")
-                    table_toggle = gr.Checkbox(value=True, label="Enable Table Extraction Agent")
-                ingest_btn = gr.Button("Ingest Documents", variant="primary")
-                ingest_output = gr.Markdown("_Ready for PDF upload._")
-
-                stats_md = gr.Markdown(_format_stats_markdown())
-                with gr.Row():
-                    refresh_btn = gr.Button("Refresh Index Summary")
-                    reset_btn = gr.Button("Reset Local Index", variant="stop")
-
-                ingest_btn.click(
-                    fn=ingest_pdfs,
-                    inputs=[pdf_input, vision_toggle, table_toggle],
-                    outputs=[ingest_output, stats_md],
-                )
-                refresh_btn.click(fn=_format_stats_markdown, outputs=stats_md)
-                reset_btn.click(fn=clear_index, outputs=[ingest_output, stats_md])
-
-    return demo
-
-
-if __name__ == "__main__":
-    ui = build_ui()
-    ui.queue(max_size=16).launch(
-        server_name=settings.gradio_server_name,
-        server_port=settings.gradio_server_port,
-        share=settings.gradio_share,
+    st.markdown(f"**Environment:** {settings.app_env}")
+    st.markdown(f"**LLM Backend:** {settings.llm_backend}")
+    st.caption(health)
+    st.markdown(
+        f"**Vector Store:** {settings.vector_db_backend}  \n"
+        f"**Indexed Chunks:** {stats['total_chunks']}  \n"
+        f"**Embeddings:** {settings.embedding_model}"
     )
+
+    with st.expander("Active Agent Models", expanded=False):
+        st.text(
+            f"Vision:       {settings.vision_model}\n"
+            f"Table:        {settings.table_model}\n"
+            f"Text:         {settings.text_model}\n"
+            f"Orchestrator: {settings.orchestrator_model}"
+        )
+
+    st.divider()
+    st.subheader("Retrieval Controls")
+    modality_choice = st.radio(
+        "Evidence Filter",
+        options=["All Modalities", "Text", "Table", "Vision"],
+        index=0,
+    )
+    top_k = st.slider(
+        "Retrieved Chunks (Top-K)",
+        min_value=3,
+        max_value=20,
+        value=int(settings.top_k_results),
+        step=1,
+    )
+
+    st.divider()
+    st.subheader("Indexed Documents")
+    indexed_docs = stats.get("documents", [])
+    if indexed_docs:
+        for name in indexed_docs:
+            st.markdown(f"- {name}")
+    else:
+        st.caption("No documents indexed yet.")
+
+    if st.button("Clear Local Index", use_container_width=True):
+        orchestrator.vectorstore.reset()
+        st.session_state.messages = []
+        st.session_state.last_citations = []
+        st.rerun()
+
+
+tab_qa, tab_ingest = st.tabs(["Ask Documents", "Ingest PDFs"])
+
+with tab_qa:
+    st.title("Grounded Document Q&A")
+    st.caption(
+        "Answers are synthesized strictly from retrieved text, table, and chart evidence "
+        "with exact document name and page citations."
+    )
+
+    col_chat, col_citations = st.columns([3, 2], gap="large")
+
+    with col_chat:
+        chat_container = st.container(height=520)
+        with chat_container:
+            if not st.session_state.messages:
+                st.info(
+                    "Upload PDFs in the **Ingest PDFs** tab, then ask cross-document questions "
+                    "referencing narrative text, multi-page tables, or figures."
+                )
+            for msg in st.session_state.messages:
+                with st.chat_message(msg["role"]):
+                    st.markdown(msg["content"])
+
+        user_prompt = st.chat_input(
+            "Ask a question referencing body text, tables, or charts..."
+        )
+        if user_prompt:
+            st.session_state.messages.append({"role": "user", "content": user_prompt})
+            modality = None if modality_choice == "All Modalities" else modality_choice.lower()
+
+            with st.spinner("Retrieving multimodal evidence and synthesizing answer..."):
+                result = orchestrator.ask(
+                    question=user_prompt,
+                    top_k=int(top_k),
+                    modality_filter=modality,
+                )
+
+            st.session_state.messages.append(
+                {"role": "assistant", "content": result["answer"]}
+            )
+            st.session_state.last_citations = result["citations"]
+            st.rerun()
+
+    with col_citations:
+        st.subheader("Source Citations")
+        citations = st.session_state.last_citations
+        if not citations:
+            st.caption("Citations from the latest answer will appear here.")
+        else:
+            for item in citations:
+                header = (
+                    f"[{item['id']}] {item['source']} — p. {item['page']} "
+                    f"({item['modality']}, score {item['score']:.3f})"
+                )
+                with st.expander(header, expanded=item["id"] <= 3):
+                    st.markdown(item["excerpt"][:1200])
+
+with tab_ingest:
+    st.title("Multi-Document PDF Ingestion")
+    st.caption(
+        "Upload large technical manuals or full-length books. PyMuPDF and pdfplumber parse "
+        "each page selectively through the Vision, Table, and Text agents."
+    )
+
+    uploaded_files = st.file_uploader(
+        "Select one or more PDF files",
+        type=["pdf"],
+        accept_multiple_files=True,
+    )
+
+    col_opt1, col_opt2 = st.columns(2)
+    with col_opt1:
+        enable_vision = st.checkbox("Enable Vision & Chart Agent", value=True)
+    with col_opt2:
+        enable_tables = st.checkbox("Enable Table Extraction Agent", value=True)
+
+    if st.button("Ingest Documents", type="primary", disabled=not uploaded_files):
+        saved_paths = _save_uploaded_pdfs(uploaded_files)
+        if not saved_paths:
+            st.warning("No valid PDF files were detected.")
+        else:
+            progress_bar = st.progress(0.0, text="Starting ingestion...")
+            reports = []
+            total_files = len(saved_paths)
+
+            for idx, pdf_path in enumerate(saved_paths, start=1):
+                def _on_page(page_num: int, total_pages: int, file_idx: int = idx, name: str = pdf_path.name) -> None:
+                    frac = ((file_idx - 1) + (page_num / max(total_pages, 1))) / total_files
+                    progress_bar.progress(
+                        min(frac, 1.0),
+                        text=f"Processing {name}: page {page_num}/{total_pages}",
+                    )
+
+                report = orchestrator.ingest_pdf(
+                    pdf_path=pdf_path,
+                    enable_vision=enable_vision,
+                    enable_tables=enable_tables,
+                    progress_callback=_on_page,
+                )
+                reports.append(report)
+
+            progress_bar.progress(1.0, text="Ingestion complete.")
+            st.success(f"Indexed {len(reports)} document(s) into {settings.vector_db_backend}.")
+            for rep in reports:
+                st.markdown(
+                    f"- **{rep['document']}**: {rep['pages']} pages · "
+                    f"{rep['text_artifacts']} text sections · "
+                    f"{rep['table_artifacts']} tables · "
+                    f"{rep['vision_artifacts']} figures/charts · "
+                    f"{rep['chunks_indexed']} chunks indexed"
+                )
 `,
   },
   {
@@ -434,7 +442,7 @@ if __name__ == "__main__":
     name: 'colab_quickstart.py',
     category: 'deploy',
     language: 'python',
-    summary: 'Copy-pasteable notebook cells for launching Ollama, pulling quantized models, and starting Gradio on Colab or Kaggle.',
+    summary: 'Copy-pasteable notebook cells for launching Ollama, pulling quantized models, starting Streamlit, and opening a Cloudflare tunnel on Colab or Kaggle.',
     content: `# ==============================================================================
 # Cell 1: Check GPU VRAM (Expect Tesla T4 15.8 GB on Colab / 2x T4 on Kaggle)
 # ==============================================================================
@@ -495,7 +503,9 @@ EMBEDDING_MODEL=BAAI/bge-small-en-v1.5
 VECTOR_DB_BACKEND=chroma
 CHROMA_PERSIST_DIR=./storage/chroma_db
 UPLOAD_DIR=./storage/uploads
-GRADIO_SHARE=true
+STREAMLIT_ENABLE_TUNNEL=true
+STREAMLIT_SERVER_ADDRESS=0.0.0.0
+STREAMLIT_SERVER_PORT=8501
 """.strip()
 
 Path(".env").write_text(env_text, encoding="utf-8")
@@ -503,17 +513,32 @@ print("Wrote .env configuration.")
 
 
 # ==============================================================================
-# Cell 6: Launch Gradio App (Prints Public https://*.gradio.live Share URL)
+# Cell 6: Launch Streamlit in Background on Port 8501
 # ==============================================================================
-# !python app.py
+streamlit_proc = subprocess.Popen(
+    [
+        "streamlit", "run", "app.py",
+        "--server.address=0.0.0.0",
+        "--server.port=8501",
+        "--server.headless=true",
+    ],
+    stdout=open("/tmp/streamlit.log", "w"),
+    stderr=subprocess.STDOUT,
+)
+time.sleep(3)
+print("Streamlit running on http://127.0.0.1:8501")
 
 
 # ==============================================================================
-# Optional Fallback Tunnel (If Gradio share links are blocked on your network)
+# Cell 7: Expose Public HTTPS URL with Cloudflare Tunnel (No Account Required)
 # ==============================================================================
 # !wget -q https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -O /usr/local/bin/cloudflared
 # !chmod +x /usr/local/bin/cloudflared
-# !cloudflared tunnel --url http://127.0.0.1:7860
+# !cloudflared tunnel --url http://127.0.0.1:8501
+
+# Alternative using localtunnel:
+# !curl -s https://loca.lt/mytunnelpassword && echo ""
+# !npx --yes localtunnel --port 8501
 `,
   },
   {
@@ -521,7 +546,7 @@ print("Wrote .env configuration.")
     name: 'Dockerfile',
     category: 'deploy',
     language: 'dockerfile',
-    summary: 'Container image for deploying the exact same codebase onto a private local GPU server.',
+    summary: 'Container image for deploying the exact same Streamlit codebase onto a private local GPU server.',
     content: `FROM python:3.11-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \\
@@ -546,9 +571,9 @@ COPY . .
 
 RUN mkdir -p /app/storage/chroma_db /app/storage/faiss_index /app/storage/uploads
 
-EXPOSE 7860
+EXPOSE 8501
 
-CMD ["python", "app.py"]
+CMD ["streamlit", "run", "app.py", "--server.address=0.0.0.0", "--server.port=8501", "--server.headless=true"]
 `,
   },
   {
@@ -585,12 +610,14 @@ CMD ["python", "app.py"]
     environment:
       - APP_ENV=local_server
       - OLLAMA_BASE_URL=http://ollama:11434
-      - GRADIO_SHARE=false
+      - STREAMLIT_ENABLE_TUNNEL=false
+      - STREAMLIT_SERVER_ADDRESS=0.0.0.0
+      - STREAMLIT_SERVER_PORT=8501
       - CHROMA_PERSIST_DIR=/app/storage/chroma_db
       - FAISS_INDEX_DIR=/app/storage/faiss_index
       - UPLOAD_DIR=/app/storage/uploads
     ports:
-      - "7860:7860"
+      - "8501:8501"
     volumes:
       - ./storage:/app/storage
       - hf_cache:/root/.cache/huggingface
@@ -605,10 +632,10 @@ volumes:
     name: 'README.md',
     category: 'root',
     language: 'markdown',
-    summary: 'Quickstart guide covering architecture, free cloud GPU testing, and zero-code local server migration.',
+    summary: 'Quickstart guide covering architecture, Streamlit web UI, free cloud GPU testing, and zero-code local server migration.',
     content: `# Hybrid Cloud-to-Local Multi-Agent RAG
 
-A portable, open-source multi-agent Retrieval-Augmented Generation (RAG) web application for ingesting large, complex PDFs (books, specifications, technical manuals) with exact document and page citations.
+A portable, open-source multi-agent Retrieval-Augmented Generation (RAG) web application built with **Streamlit** for ingesting large, complex PDFs (books, specifications, technical manuals) with exact document and page citations.
 
 ## Architecture
 
@@ -621,14 +648,14 @@ A portable, open-source multi-agent Retrieval-Augmented Generation (RAG) web app
 
 1. Enable a GPU runtime (**T4 16 GB** on Colab, **T4 x2** on Kaggle).
 2. Upload or clone this directory.
-3. Run the cells in \`notebooks/colab_quickstart.py\` to start Ollama, pull the quantized defaults, install \`requirements.txt\`, and write \`.env\`.
-4. Launch \`python app.py\` and open the printed \`https://*.gradio.live\` URL.
+3. Run the cells in \`notebooks/colab_quickstart.py\` to start Ollama, pull quantized defaults, install \`requirements.txt\`, write \`.env\`, and launch Streamlit on port \`8501\`.
+4. Run \`cloudflared tunnel --url http://127.0.0.1:8501\` to open the live public HTTPS URL.
 
 ## Local Server Migration (Zero Code Changes)
 
 1. Copy the repository and your persistent \`./storage\` folder to your local machine.
-2. Copy \`.env.example\` to \`.env\`, set \`APP_ENV=local_server\`, \`GRADIO_SHARE=false\`, and upgrade model tags (e.g., \`qwen2.5vl:7b\`, \`qwen2.5:14b\`, or \`LLM_BACKEND=openai\` pointing at vLLM).
-3. Run \`docker compose up --build -d\` or \`python app.py\`.
+2. Copy \`.env.example\` to \`.env\`, set \`APP_ENV=local_server\`, \`STREAMLIT_ENABLE_TUNNEL=false\`, and upgrade model tags (e.g., \`qwen2.5vl:7b\`, \`qwen2.5:14b\`, or \`LLM_BACKEND=openai\` pointing at vLLM).
+3. Run \`docker compose up --build -d\` or \`streamlit run app.py\`.
 `,
   },
 ];

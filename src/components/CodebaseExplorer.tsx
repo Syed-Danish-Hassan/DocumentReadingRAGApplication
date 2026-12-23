@@ -48,7 +48,7 @@ export function CodebaseExplorer({
             Modular Python Codebase
           </h1>
           <p className="text-sm text-slate-600">
-            {ALL_PYTHON_FILES.length} source files covering LangGraph orchestration, PyMuPDF + pdfplumber parsing, ChromaDB/FAISS storage, and Gradio UI.
+            {ALL_PYTHON_FILES.length} source files covering LangGraph orchestration, PyMuPDF + pdfplumber parsing, ChromaDB/FAISS storage, and Streamlit UI.
           </p>
         </div>
       </div>

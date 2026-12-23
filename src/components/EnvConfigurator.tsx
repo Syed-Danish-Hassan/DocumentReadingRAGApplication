@@ -345,11 +345,11 @@ export function EnvConfigurator({ envConfig, onChange, onApplyPreset }: EnvConfi
             <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
               <input
                 type="checkbox"
-                checked={envConfig.gradioShare}
-                onChange={(e) => update('gradioShare', e.target.checked)}
+                checked={envConfig.streamlitEnableTunnel}
+                onChange={(e) => update('streamlitEnableTunnel', e.target.checked)}
                 className="rounded border-slate-300 text-[#1D4ED8] focus:ring-[#1D4ED8]"
               />
-              <span>Enable public Gradio share link (GRADIO_SHARE)</span>
+              <span>Enable cloud tunnel for Streamlit (STREAMLIT_ENABLE_TUNNEL)</span>
             </label>
           </div>
         </div>
