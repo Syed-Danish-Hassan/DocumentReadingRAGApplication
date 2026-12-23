@@ -1,0 +1,6 @@
+{
+  "name": "HybridRAG Workbench",
+  "description": "Portable hybrid cloud-to-local multi-agent RAG Python codebase studio, environment configurator, LangGraph architecture explorer, and Colab-to-local migration guide.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
